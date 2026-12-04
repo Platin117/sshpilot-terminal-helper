@@ -1,0 +1,14 @@
+{
+  "id": "snippet-terminals",
+  "name": "Snippet Terminals",
+  "version": "0.3.0",
+  "homepage": "https://github.com/Platin117/sshpilot-snippet-terminals",
+  "api_version": 1,
+  "permissions": [
+    "ui",
+    "keyring",
+    "connections",
+    "process",
+    "filesystem"
+  ]
+}
