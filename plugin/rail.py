@@ -15,8 +15,8 @@ from gi.repository import Gtk
 
 logger = logging.getLogger(__name__)
 
-VIEW = "snippet-terminals"
-ICON = "view-list-bullet-symbolic"
+VIEW = "terminal-helper-snippets"
+ICON = "terminal-helper-snippets-symbolic"          # plugin/icons/
 # Widgets SSH Pilot hides for its Configuration view; they belong to the
 # connection list, so they go for ours too.
 _CONNECTION_WIDGETS = ("_sidebar_toolbar_clip", "search_button",

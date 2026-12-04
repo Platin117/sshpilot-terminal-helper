@@ -156,7 +156,7 @@ def _watch_with(decision, *, after_prompt=b""):
         feed["out"] = on_output
         return NS(close=lambda: None)
 
-    def ask(_label, on_decision):
+    def ask(_label, on_decision, _session_id=None):
         if after_prompt:                          # user typed it meanwhile
             feed["out"](NS(data=after_prompt, eof=False))
         if decision != "never":

@@ -39,7 +39,8 @@ class Snippet:
     def summary(self, limit: int = 3) -> str:
         """'3 Hosts: a, b, c' — for the list."""
         if not self.hosts:
-            return "Keine Hosts gewählt"
+            from .i18n import t
+            return t("Keine Hosts gewählt")
         shown = ", ".join(self.hosts[:limit])
         more = f" +{len(self.hosts) - limit}" if len(self.hosts) > limit else ""
         word = "Host" if len(self.hosts) == 1 else "Hosts"

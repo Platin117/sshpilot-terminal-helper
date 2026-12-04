@@ -16,6 +16,7 @@ import threading
 import time
 from typing import Callable, Optional
 
+from .i18n import t
 from .sudo_watch import SudoResponder, last_line
 
 # How long we look for the new tab, and how long we keep watching it.
@@ -76,15 +77,20 @@ class SudoWatch:
     ``subscribe(session_id, on_output)`` must return an object with
     ``close()``; ``send(session_id, text)`` types into the session.
 
-    ``ask(label, on_decision)`` (optional) shows the confirmation and returns
+    ``ask(label, on_decision, session_id)`` (optional) shows the confirmation and returns
     a function that closes it again; ``on_decision`` gets ``"enter"``,
     ``"type"`` (type without Enter) or ``"cancel"``. Without ``ask`` the
     password is typed with Enter straight away.
+
+    ``password`` is the password, or a function returning it (or None) that
+    is called only when a prompt shows up — so a tab watched for hours does
+    not hold a secret in memory. ``seconds=None`` watches until the tab
+    closes; such a *persistent* watch also carries on after a wrong password.
     """
 
-    def __init__(self, session_id: str, password: str, *, subscribe, send,
+    def __init__(self, session_id: str, password, *, subscribe, send,
                  log: Callable[[str], None], label: str,
-                 seconds: float = WATCH_SECONDS,
+                 seconds: Optional[float] = WATCH_SECONDS,
                  ask: Optional[Callable] = None,
                  on_status: Optional[Callable[[str], None]] = None) -> None:
         self.session_id = session_id
@@ -116,9 +122,11 @@ class SudoWatch:
     def run(self) -> str:
         """Block until the watch ends; returns a short German status."""
         subscription = self.subscribe(self.session_id, self._on_output)
-        deadline = time.monotonic() + self.seconds
+        persistent = self.seconds is None
+        deadline = None if persistent else time.monotonic() + self.seconds
         try:
-            while time.monotonic() < deadline and not self.stopped.is_set():
+            while ((deadline is None or time.monotonic() < deadline)
+                   and not self.stopped.is_set()):
                 self.wake.wait(0.5)
                 self.wake.clear()
                 with self.lock:
@@ -127,6 +135,12 @@ class SudoWatch:
                     prompt = last_line(self.responder.buffer)[-80:]
                 if answer:
                     self.log(f"[{self.label}] sudo-Abfrage erkannt: {prompt!r}")
+                    password = self._password()
+                    if not password:
+                        self.log(f"[{self.label}] kein sudo-Passwort gespeichert")
+                        with self.lock:
+                            self.responder.mark_declined()
+                        continue
                     decision = self._decide()
                     self.log(f"[{self.label}] Entscheidung: {decision}")
                     with self.lock:
@@ -143,7 +157,8 @@ class SudoWatch:
                     if decision == "gone" or not still:
                         continue
                     enter = "\r" if decision == "enter" else ""
-                    sent = self.send(self.session_id, self.password + enter)
+                    sent = self.send(self.session_id, password + enter)
+                    password = None
                     self.log(f"[{self.label}] Passwort gesendet (Enter: {bool(enter)}) -> {sent}")
                     if not sent:
                         return ("Passwort konnte nicht eingetippt werden – "
@@ -151,9 +166,15 @@ class SudoWatch:
                     self.on_status("sudo-Passwort eingegeben" if enter
                                    else "sudo-Passwort eingetippt – mit Enter bestätigen")
                 elif gave_up:
-                    self.log(f"[{self.label}] sudo meldet falsches Passwort – höre auf: "
+                    self.log(f"[{self.label}] sudo meldet falsches Passwort: "
                              f"{last_line(self.responder.buffer)[-120:]!r}")
-                    return "sudo-Passwort falsch"
+                    if not persistent:
+                        return "sudo-Passwort falsch"
+                    # A long-lived tab: say so once, then be ready for the
+                    # next sudo (the prompt on screen now is left alone).
+                    self.on_status("sudo-Passwort falsch")
+                    with self.lock:
+                        self.responder = SudoResponder()
                 if self.closed:
                     return "Tab geschlossen"
         finally:
@@ -163,6 +184,15 @@ class SudoWatch:
                 pass
         return ("fertig" if self.responder.answered
                 else "keine sudo-Abfrage gesehen")
+
+    def _password(self) -> Optional[str]:
+        if callable(self.password):
+            try:
+                return self.password()
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"[{self.label}] Passwort nicht lesbar: {exc!r}")
+                return None
+        return self.password
 
     def _decide(self) -> str:
         """Ask the user; ``"gone"`` when the prompt went away meanwhile."""
@@ -176,7 +206,7 @@ class SudoWatch:
             chosen.set()
             self.wake.set()
 
-        close = self.ask(self.label, on_decision)
+        close = self.ask(self.label, on_decision, self.session_id)
         while not chosen.wait(0.3):
             with self.lock:
                 waiting = self.responder.should_answer()
@@ -196,10 +226,12 @@ class CommandTab:
     def __init__(self, ctx, nickname: str, command: str, *, title: str,
                  password: Optional[str], log: Callable[[str], None],
                  keep_open: bool = True, source: str = "",
-                 ask: Optional[Callable] = None,
+                 ask: Optional[Callable] = None, watch_sudo: bool = True,
                  on_status: Optional[Callable[[str], None]] = None) -> None:
         self.ctx = ctx
         self.nickname = nickname
+        # False when the all-tabs sudo helper already watches every tab.
+        self.watch_sudo = watch_sudo
         self.command = keep_shell(command) if keep_open else command
         self.title = title
         self.password = password
@@ -211,7 +243,7 @@ class CommandTab:
         self.watch: Optional[SudoWatch] = None
 
     def start(self) -> None:
-        threading.Thread(target=self._run, name=f"snippet-tab-{self.nickname}",
+        threading.Thread(target=self._run, name=f"terminal-helper-tab-{self.nickname}",
                          daemon=True).start()
 
     def stop(self) -> None:
@@ -239,6 +271,9 @@ class CommandTab:
             if not result.get("ok"):
                 self._finish("Tab konnte nicht geöffnet werden")
                 return
+            if not self.watch_sudo:
+                self._finish("fertig")
+                return
             if not self.password:
                 self._finish("geöffnet (kein sudo-Passwort hinterlegt)")
                 return
@@ -261,7 +296,7 @@ class CommandTab:
             self._finish(self.watch.run())
         except Exception as exc:  # noqa: BLE001 — report, never crash the app
             self.log(f"[{nick}] Fehler: {exc!r}")
-            self._finish(f"Fehler: {exc}")
+            self._finish(t("Fehler: {error}", error=exc))
 
     def _find_session(self, before: set) -> Optional[str]:
         deadline = time.monotonic() + FIND_SESSION_SECONDS
@@ -283,8 +318,8 @@ class CommandTab:
 
 
 class SnippetRun:
-    """Run one snippet on its hosts: a tab per host, opened one after another
-    with a short gap, each watched for sudo on its own.
+    """Run one snippet on its hosts: a tab per host, all opened at once
+    (``gap`` seconds apart, if set), each watched for sudo on its own.
 
     ``lookup(nickname)`` returns ``(password, source)`` and blocks (keyring);
     it is only called when the snippet offers sudo. ``on_change()`` is called
@@ -292,10 +327,13 @@ class SnippetRun:
     """
 
     def __init__(self, ctx, snippet, *, lookup, ask, log: Callable[[str], None],
-                 gap: float = 0.6, on_change: Optional[Callable[[], None]] = None,
-                 on_status: Optional[Callable[[str, str], None]] = None) -> None:
+                 gap: float = 0.0, on_change: Optional[Callable[[], None]] = None,
+                 on_status: Optional[Callable[[str, str], None]] = None,
+                 watch_sudo: bool = True) -> None:
         self.ctx = ctx
         self.snippet = snippet
+        # False when the all-tabs helper watches every tab anyway.
+        self.watch_sudo = watch_sudo
         self.lookup = lookup
         self.ask = ask
         self.log = log
@@ -327,7 +365,7 @@ class SnippetRun:
                     self.log(f"Snippet „{name}“ gestoppt vor {host}")
                     break
                 password, source = None, ""
-                if self.snippet.sudo:
+                if self.snippet.sudo and self.watch_sudo:
                     try:
                         password, source = self.lookup(host)
                     except Exception as exc:  # noqa: BLE001
@@ -336,10 +374,11 @@ class SnippetRun:
                     self.ctx, host, self.snippet.command,
                     title=f"{host} · {name}", password=password,
                     source=source or "", ask=self.ask, log=self.log,
+                    watch_sudo=self.watch_sudo and self.snippet.sudo,
                     on_status=lambda msg, h=host: self.on_status(h, msg))
                 self.tabs.append(tab)
                 tab.start()
-                if i < len(hosts) - 1:
+                if self.gap and i < len(hosts) - 1:
                     self.stopped.wait(self.gap)
         finally:
             self.launching = False

@@ -1,78 +1,107 @@
-# Snippet Terminals für sshPilot
+# Terminal Helper für sshPilot
 
 *[English](README.md)*
 
 Ein Plugin für [sshPilot](https://github.com/mfat/sshpilot), das zwei Dinge
 nachrüstet, die man von Termius kennt:
 
-1. **Ein Snippet auf mehreren Hosts in echten Terminals ausführen.** Befehl
-   und Ziel-Hosts speichern, ▶ drücken – jeder Host bekommt einen eigenen Tab,
-   in dem der Befehl läuft. Danach bleibt der Tab eine normale Shell.
-2. **Das sudo-Passwort pro Host.** Per Rechtsklick kopieren; fragt ein
-   Snippet-Tab danach, tippt das Plugin es nach einer Nachfrage ein.
+1. **Das sudo-Passwort pro Host.** Per Rechtsklick kopieren. Fragt ein
+   SSH-Tab danach, tippt das Plugin es nach einer Nachfrage ein.
+2. **Snippets auf mehreren Hosts, in echten Terminals.** Befehl und Ziel-Hosts
+   speichern, ▶ drücken: Jeder Host bekommt einen eigenen Tab, in dem der
+   Befehl läuft. Danach bleibt der Tab eine normale Shell.
 
-## Installation (Linux)
+Beide Teile lassen sich in den Einstellungen des Plugins abschalten (Zahnrad
+unter **Einstellungen ▸ Plugins**).
+
+## Installation
 
 Voraussetzung: **sshPilot 6.5** oder neuer.
 
+**In sshPilot** (sobald das Plugin in der Plugin-Liste steht):
+
+1. **Einstellungen ▸ Plugins ▸ Verfügbare Plugins** öffnen.
+2. **Terminal Helper** einschalten und die Berechtigungen bestätigen.
+3. sshPilot neu starten.
+
+**Linux, aus dem Quellcode:**
+
 ```bash
-git clone https://github.com/Platin117/sshpilot-snippet-terminals.git
-cd sshpilot-snippet-terminals
+git clone https://github.com/Platin117/sshpilot-terminal-helper.git
+cd sshpilot-terminal-helper
 ./scripts/install.sh
 ```
 
 Danach:
 
 1. sshPilot neu starten.
-2. **Einstellungen ▸ Plugins ▸ Snippet Terminals** einschalten und die
+2. **Einstellungen ▸ Plugins ▸ Terminal Helper** einschalten und die
    Berechtigungen bestätigen.
 3. sshPilot noch einmal neu starten (Plugins werden nur beim Start geladen).
 
-**Windows (ungetestet):** den Inhalt von `plugin/` nach
-`%LOCALAPPDATA%\sshpilot\plugins\snippet-terminals\` kopieren, dann wie oben.
+**Windows (ungetestet):** `terminal-helper.zip` aus dem
+[neuesten Release](https://github.com/Platin117/sshpilot-terminal-helper/releases/latest)
+laden und über **Einstellungen ▸ Plugins ▸ Plugin installieren…** einspielen.
+
+**Umstieg von „Snippet Terminals“** (so hieß das Plugin vor 0.4.0):
+
+1. Das alte Plugin ausschalten.
+2. Terminal Helper einschalten und sshPilot neu starten.
+
+Beim ersten Start übernimmt Terminal Helper die Snippets und die
+gespeicherten sudo-Passwörter. Danach kann das alte Plugin weg.
 
 **Aktualisieren:** `git pull`, `./scripts/install.sh`, sshPilot neu starten.
 
 ## Bedienung
 
-### Snippets
-
-1. In der linken Leiste auf das Listen-Symbol klicken (unter „Verbindungen“
-   und „Konfiguration“) – oder **Tools ▸ Snippets**.
-2. **+** → Name, Befehl (auch mehrzeilig) und Hosts wählen, speichern.
-3. **▶** öffnet pro Host einen Tab „Host · Snippet“ und führt den Befehl aus.
-   Solange die Tabs aufgehen, stoppt **⏹** den Rest; offene Tabs bleiben.
-4. Fragt ein Host nach dem sudo-Passwort, erscheint eine Nachfrage:
-   - **Eingeben** – tippt das Passwort und drückt Enter,
-   - **Nur eintippen** – tippt es, Enter drückst du selbst,
-   - **Abbrechen** – nichts passiert.
-
-   Gibst du das Passwort vorher selbst ein, schließt sich die Nachfrage von
-   allein. Nach einem falschen Passwort versucht es das Plugin nicht weiter.
-
 ### sudo-Passwort
+
+Fragt ein SSH-Tab nach dem sudo-Passwort, erscheint oben in diesem Tab eine
+Leiste (der Tab wird markiert, so siehst du bei mehreren Hosts, welche warten):
+
+- **Eingeben**: tippt das Passwort und drückt Enter,
+- **Nur eintippen**: tippt es, Enter drückst du selbst,
+- **Abbrechen**: nichts passiert.
+
+Gibst du das Passwort vorher selbst ein, schließt sich die Nachfrage von
+allein. War das Passwort falsch, lässt das Plugin diese Abfrage in Ruhe; beim
+nächsten sudo fragt es wieder.
 
 Rechtsklick auf einen Host:
 
-- **sudo-Passwort kopieren** – in die Zwischenablage; nach 30 Sekunden wird
+- **sudo-Passwort kopieren**: in die Zwischenablage; nach 30 Sekunden wird
   sie wieder geleert.
-- **sudo-Passwort festlegen…** – speichern oder löschen, wahlweise als
-  Standard für alle Hosts ohne eigenes Passwort.
+- **sudo-Passwort festlegen…** (nur mit **Eigene sudo-Passwörter** in den
+  Einstellungen): speichern oder löschen, wahlweise als Standard für alle
+  Hosts ohne eigenes Passwort.
 
-Das Plugin sucht das Passwort in dieser Reihenfolge: eigenes sudo-Passwort
-des Hosts → in sshPilot gespeichertes SSH-Passwort → Standard-Passwort.
-Gespeichert wird im Schlüsselbund, den sshPilot nutzt; nie in einer Datei
+Normalerweise ist es das SSH-Passwort, das sshPilot für den Host gespeichert
+hat. Mit **Eigene sudo-Passwörter** sucht das Plugin in dieser Reihenfolge:
+
+1. eigenes sudo-Passwort des Hosts,
+2. in sshPilot gespeichertes SSH-Passwort,
+3. Standard-Passwort.
+
+Gespeichert wird im Schlüsselbund, den sshPilot nutzt, nie in einer Datei
 oder im Protokoll.
+
+### Snippets
+
+1. In der linken Leiste auf `{ }` klicken, oder **Tools ▸ Snippets**.
+2. **+** → Name, Befehl (auch mehrzeilig) und Hosts wählen, speichern.
+3. **▶** öffnet pro Host einen Tab „Host · Snippet“ und führt den Befehl aus.
+   Alle Tabs gehen gleichzeitig auf.
 
 ## Grenzen
 
 - sshPilots eigene Snippets und Seitenleisten-Gruppen sind für Plugins nicht
-  lesbar; das Plugin hat eine eigene Snippet-Liste und Host-Auswahl.
+  lesbar. Das Plugin hat deshalb eine eigene Snippet-Liste und Host-Auswahl.
 - Der Knopf in der linken Leiste und das Eintippen nutzen interne Teile von
-  sshPilot. Ändert ein Update die, verschwindet der Knopf (die Liste bleibt
-  unter **Tools ▸ Snippets**) und das Passwort wird nicht mehr eingetippt –
-  dann per Rechtsklick kopieren.
-- sudo wird nur in Tabs beobachtet, die das Plugin öffnet, zwei Minuten lang.
+  sshPilot. Ändert ein Update die:
+  - verschwindet der Knopf (die Liste bleibt unter **Tools ▸ Snippets**),
+  - wird das Passwort nicht mehr eingetippt; dann per Rechtsklick kopieren.
+- Beobachtet werden nur SSH-Tabs, keine lokalen Terminals.
 
 ## Lizenz
 

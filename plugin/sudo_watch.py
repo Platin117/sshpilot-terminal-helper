@@ -71,10 +71,14 @@ class SudoResponder:
     def should_answer(self) -> bool:
         if self.gave_up:
             return False
+        # Cheap check first: busy tabs stream a lot, and a prompt always
+        # ends in ":" (plus a space) within the last few characters.
+        if ":" not in self.buffer[-64:]:
+            return False
         if self.answered and wrong_password(self.buffer):
             self.gave_up = True
             return False
-        return waiting_for_password(self.buffer)
+        return waiting_for_password(self.buffer[-2048:])
 
     def mark_answered(self) -> None:
         self.answered += 1

@@ -10,6 +10,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk, Pango  # noqa: E402
 
+from .i18n import t  # noqa: E402
 from .store import Snippet  # noqa: E402
 
 ICON_PLAY = "media-playback-start-symbolic"
@@ -48,13 +49,13 @@ class SnippetPanel(Gtk.Box):
         title = Gtk.Label(label="Snippets", xalign=0, hexpand=True)
         title.add_css_class("heading")
         header.append(title)
-        add = Gtk.Button(icon_name=ICON_ADD, tooltip_text="Neues Snippet")
+        add = Gtk.Button(icon_name=ICON_ADD, tooltip_text=t("Neues Snippet"))
         add.add_css_class("flat")
         add.connect("clicked", lambda _b: self.edit(None))
         header.append(add)
         self.append(header)
 
-        self.search = Gtk.SearchEntry(placeholder_text="Snippets durchsuchen")
+        self.search = Gtk.SearchEntry(placeholder_text=t("Snippets durchsuchen"))
         self.search.set_margin_start(12)
         self.search.set_margin_end(12)
         self.search.set_margin_bottom(6)
@@ -72,11 +73,11 @@ class SnippetPanel(Gtk.Box):
         self.stack.add_named(scrolled, "list")
 
         empty = Adw.StatusPage(
-            icon_name="view-list-bullet-symbolic", title="Noch keine Snippets",
-            description="Ein Snippet ist ein Befehl, der auf mehreren Hosts "
-                        "gleichzeitig läuft – jeder in seinem eigenen Tab.")
+            icon_name="terminal-helper-snippets-symbolic", title=t("Noch keine Snippets"),
+            description=t("Ein Snippet ist ein Befehl, der auf mehreren Hosts "
+                          "gleichzeitig läuft – jeder in seinem eigenen Tab."))
         empty.add_css_class("compact")
-        create = Gtk.Button(label="Snippet anlegen", halign=Gtk.Align.CENTER)
+        create = Gtk.Button(label=t("Snippet anlegen"), halign=Gtk.Align.CENTER)
         create.add_css_class("pill")
         create.add_css_class("suggested-action")
         create.connect("clicked", lambda _b: self.edit(None))
@@ -84,7 +85,7 @@ class SnippetPanel(Gtk.Box):
         self.stack.add_named(empty, "empty")
 
         nothing = Adw.StatusPage(icon_name="system-search-symbolic",
-                                 title="Nichts gefunden")
+                                 title=t("Nichts gefunden"))
         nothing.add_css_class("compact")
         self.stack.add_named(nothing, "nothing")
         self.append(self.stack)
@@ -141,8 +142,8 @@ class SnippetPanel(Gtk.Box):
         running = self.plugin.is_running(snippet)
         play = Gtk.Button(icon_name=ICON_STOP if running else ICON_PLAY,
                           valign=Gtk.Align.CENTER)
-        play.set_tooltip_text("Stoppen" if running else
-                              f"Auf {len(snippet.hosts)} Host(s) ausführen")
+        play.set_tooltip_text(t("Stoppen") if running else
+                              t("Auf {count} Host(s) ausführen", count=len(snippet.hosts)))
         play.add_css_class("flat")
         play.add_css_class("circular")
         if not running:
@@ -154,7 +155,7 @@ class SnippetPanel(Gtk.Box):
         box.append(play)
 
         edit = Gtk.Button(icon_name=ICON_EDIT, valign=Gtk.Align.CENTER,
-                          tooltip_text="Bearbeiten")
+                          tooltip_text=t("Bearbeiten"))
         edit.add_css_class("flat")
         edit.add_css_class("circular")
         edit.connect("clicked", lambda _b, s=snippet: self.edit(s))
@@ -176,7 +177,7 @@ class SnippetEditor(Adw.Dialog):
     """Create or change one snippet: name, command, hosts, sudo."""
 
     def __init__(self, plugin, snippet=None) -> None:
-        super().__init__(title="Snippet bearbeiten" if snippet else "Neues Snippet",
+        super().__init__(title=t("Snippet bearbeiten") if snippet else t("Neues Snippet"),
                          content_width=560, content_height=680)
         self.plugin = plugin
         self.snippet = snippet
@@ -185,10 +186,10 @@ class SnippetEditor(Adw.Dialog):
         view = Adw.ToolbarView()
         header = Adw.HeaderBar(show_start_title_buttons=False,
                                show_end_title_buttons=False)
-        cancel = Gtk.Button(label="Abbrechen")
+        cancel = Gtk.Button(label=t("Abbrechen"))
         cancel.connect("clicked", lambda _b: self.close())
         header.pack_start(cancel)
-        self.save_button = Gtk.Button(label="Speichern")
+        self.save_button = Gtk.Button(label=t("Speichern"))
         self.save_button.add_css_class("suggested-action")
         self.save_button.connect("clicked", lambda _b: self._save())
         header.pack_end(self.save_button)
@@ -204,9 +205,9 @@ class SnippetEditor(Adw.Dialog):
         page.add(basics)
 
         command_group = Adw.PreferencesGroup(
-            title="Befehl",
-            description="Läuft auf jedem Host in einem eigenen Tab. "
-                        "Danach bleibt der Tab eine normale Shell.")
+            title=t("Befehl"),
+            description=t("Läuft auf jedem Host in einem eigenen Tab. "
+                          "Danach bleibt der Tab eine normale Shell."))
         self.command = Gtk.TextView(monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR,
                                     top_margin=10, bottom_margin=10,
                                     left_margin=12, right_margin=12,
@@ -224,15 +225,15 @@ class SnippetEditor(Adw.Dialog):
 
         options = Adw.PreferencesGroup()
         self.sudo = Adw.SwitchRow(
-            title="sudo-Passwort anbieten",
-            subtitle="Fragt ein Host nach dem sudo-Passwort, erscheint die Nachfrage")
+            title=t("sudo-Passwort anbieten"),
+            subtitle=t("Fragt ein Host nach dem sudo-Passwort, erscheint die Nachfrage"))
         self.sudo.set_active(snippet.sudo if snippet else True)
         options.add(self.sudo)
         page.add(options)
 
         hosts_group = Adw.PreferencesGroup(title="Hosts")
         buttons = Gtk.Box(spacing=6)
-        for label, value in (("Alle", True), ("Keine", False)):
+        for label, value in ((t("Alle"), True), (t("Keine"), False)):
             b = Gtk.Button(label=label)
             b.add_css_class("flat")
             b.connect("clicked", lambda _b, v=value: self._check_all(v))
@@ -247,14 +248,14 @@ class SnippetEditor(Adw.Dialog):
                                            else conn.host,
                                            conn.nickname in chosen))
         for missing in sorted(chosen - known):
-            hosts_group.add(self._host_row(missing, "Verbindung gibt es nicht mehr", True))
+            hosts_group.add(self._host_row(missing, t("Verbindung gibt es nicht mehr"), True))
         if not connections and not chosen:
-            hosts_group.set_description("Keine SSH-Verbindungen gefunden.")
+            hosts_group.set_description(t("Keine SSH-Verbindungen gefunden."))
         page.add(hosts_group)
 
         if snippet is not None:
             danger = Adw.PreferencesGroup()
-            delete = Gtk.Button(label="Snippet löschen", halign=Gtk.Align.CENTER)
+            delete = Gtk.Button(label=t("Snippet löschen"), halign=Gtk.Align.CENTER)
             delete.add_css_class("destructive-action")
             delete.add_css_class("pill")
             delete.connect("clicked", lambda _b: self._confirm_delete())
@@ -301,10 +302,10 @@ class SnippetEditor(Adw.Dialog):
         self.close()
 
     def _confirm_delete(self) -> None:
-        alert = Adw.AlertDialog(heading="Snippet löschen?",
-                                body=f"„{self.snippet.name}“ wird gelöscht.")
-        alert.add_response("cancel", "Abbrechen")
-        alert.add_response("delete", "Löschen")
+        alert = Adw.AlertDialog(heading=t("Snippet löschen?"),
+                                body=t("„{name}“ wird gelöscht.", name=self.snippet.name))
+        alert.add_response("cancel", t("Abbrechen"))
+        alert.add_response("delete", t("Löschen"))
         alert.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
         alert.set_close_response("cancel")
 
@@ -314,3 +315,50 @@ class SnippetEditor(Adw.Dialog):
                 self.close()
         alert.connect("response", on_response)
         alert.present(self)
+
+
+class SettingsPage(Gtk.ScrolledWindow):
+    """Terminal Helper's settings (the gear in Preferences ▸ Plugins)."""
+
+    def __init__(self, plugin) -> None:
+        super().__init__(vexpand=True, hexpand=True)
+        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        page = Adw.PreferencesPage()
+
+        features = Adw.PreferencesGroup(title=t("Funktionen"))
+        sudo = Adw.SwitchRow(
+            title=t("sudo-Hilfe in allen Tabs"),
+            subtitle=t("Erkennt die sudo-Abfrage in jedem SSH-Tab und bietet das "
+                       "Passwort nach Nachfrage an. Wirkt sofort."))
+        sudo.set_active(plugin.setting("sudo_all_tabs", True))
+        sudo.connect("notify::active",
+                     lambda row, _p: plugin.set_sudo_all_tabs(row.get_active()))
+        features.add(sudo)
+        snippets = Adw.SwitchRow(
+            title=t("Snippets"),
+            subtitle=t("Knopf { } in der linken Leiste und Tools ▸ Snippets. "
+                       "Wirkt nach einem Neustart."))
+        snippets.set_active(plugin.setting("snippets", True))
+        snippets.connect("notify::active",
+                         lambda row, _p: plugin.set_setting("snippets", row.get_active()))
+        features.add(snippets)
+        page.add(features)
+
+        passwords = Adw.PreferencesGroup(
+            title=t("sudo-Passwort"),
+            description=t("Genommen wird das SSH-Passwort, das SSH Pilot für den Host "
+                          "gespeichert hat. Eingetippt wird erst nach deiner "
+                          "Bestätigung; per Rechtsklick auf einen Host lässt es sich "
+                          "kopieren."))
+        own = Adw.SwitchRow(
+            title=t("Eigene sudo-Passwörter"),
+            subtitle=t("Für Hosts, deren sudo-Passwort ein anderes ist: Rechtsklick ▸ "
+                       "„sudo-Passwort festlegen…“, auch als Standard für alle Hosts. "
+                       "Hat dann Vorrang vor dem SSH-Passwort. Ausblenden des "
+                       "Menüeintrags wirkt nach einem Neustart."))
+        own.set_active(plugin.setting("own_passwords", False))
+        own.connect("notify::active",
+                    lambda row, _p: plugin.set_own_passwords(row.get_active()))
+        passwords.add(own)
+        page.add(passwords)
+        self.set_child(page)

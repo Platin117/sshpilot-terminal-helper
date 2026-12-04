@@ -1,11 +1,13 @@
-"""Snippet Terminals — sudo password per host and snippets on many hosts.
+"""Terminal Helper — sudo password help and multi-host snippets for sshPilot.
 
-* Right-click a host: "sudo-Passwort kopieren", "sudo-Passwort festlegen…".
-* Snippets: a button in the view rail (left edge) shows the list in the
-  sidebar; also under Tools ▸ Snippets. ▶ opens one tab per host, runs the
-  command there and offers the sudo password after a confirmation.
+* sudo: right-click a host to copy or set its sudo password; when a tab asks
+  for it, a confirmation offers to type it (every SSH tab, or only snippet
+  tabs — see the settings behind the gear in Preferences ▸ Plugins).
+* Snippets: a { } button in the view rail (left edge) shows the list in the
+  sidebar; also under Tools ▸ Snippets. ▶ opens one tab per host and runs the
+  command there.
 
-Diagnostics go to ``<plugin data dir>/debug.log`` (never the password).
+Diagnostics go to ``<plugin data dir>/debug.log`` (never a password).
 """
 
 from __future__ import annotations
@@ -18,16 +20,21 @@ from typing import Optional
 
 from sshpilot.plugins.api import Events, PluginContext, SshPilotPlugin
 
+from . import migrate, tabprompt
+from .i18n import t
 from .runner import SnippetRun
 from .store import SnippetStore
+from .tabwatch import AllTabsSudo
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_KEY = "sudo:*default*"
 CLIPBOARD_CLEAR_SECONDS = 30
 ICON_KEY = "dialog-password-symbolic"
-ICON_SNIPPETS = "view-list-bullet-symbolic"
-TAB_GAP_SECONDS = 0.6
+ICON_SNIPPETS = "terminal-helper-snippets-symbolic"      # plugin/icons/
+ICON_SETTINGS = "preferences-system-symbolic"
+TAB_GAP_SECONDS = 0  # all tabs at once; each finds its session by host name
+DEFAULTS = {"sudo_all_tabs": True, "snippets": True, "own_passwords": False}
 
 
 def secret_key(nickname: str) -> str:
@@ -41,26 +48,91 @@ class Plugin(SshPilotPlugin):
         self.runs = {}                      # snippet id -> SnippetRun
         self._run_listeners = []
         self.rail = None
+        self.store = None
+        self.tabs = None
+        self._set_action_added = False
         if getattr(ctx, "ui", None) is None:
             return
+        try:
+            if migrate.copy_snippets(ctx.data_dir):
+                self.log("Snippets aus „Snippet Terminals“ übernommen")
+        except OSError as exc:
+            self.log(f"Snippets nicht übernommen: {exc!r}")
         self.store = SnippetStore(os.path.join(ctx.data_dir, "snippets.json"))
+        self.tabs = AllTabsSudo(ctx, lookup=self._lookup_with_source,
+                                ask=self.ask_sudo, log=self.log,
+                                on_status=self._run_status)
         ctx.ui.register_connection_action(
-            "sudo-copy", "sudo-Passwort kopieren", ICON_KEY, self._copy_password)
-        ctx.ui.register_connection_action(
-            "sudo-set", "sudo-Passwort festlegen…", ICON_KEY, self._edit_password)
-        ctx.ui.register_page("snippets", "Snippets", ICON_SNIPPETS,
-                             self._make_panel)
+            "sudo-copy", t("sudo-Passwort kopieren"), ICON_KEY, self._copy_password)
+        self._set_action_added = False
+        # First page = what the gear in Preferences ▸ Plugins opens.
+        ctx.ui.register_page("settings", t("Terminal Helper – Einstellungen"),
+                             ICON_SETTINGS, self._make_settings, add_menu_item=False)
         ctx.events.subscribe(Events.APP_STARTED, self._on_app_started)
         ctx.events.subscribe(Events.CONNECTION_DELETED, self._on_connection_deleted)
+        ctx.events.subscribe(Events.SESSION_OPENED, self.tabs.on_session_opened)
+        ctx.events.subscribe(Events.SESSION_CLOSED, self.tabs.on_session_closed)
+        ctx.events.subscribe(Events.APP_SHUTDOWN, lambda _p=None: self._stop_all())
         self.log("Plugin aktiviert")
 
     def deactivate(self) -> None:
+        self._stop_all()
+        self.log("Plugin deaktiviert")
+
+    def _stop_all(self) -> None:
+        """Stop opening tabs and watching for sudo (tabs stay open)."""
         for run in list(self.runs.values()):
             run.stop()
-        self.log("Plugin deaktiviert")
+        if self.tabs is not None:
+            self.tabs.stop_all()
+
+    # --- settings ---------------------------------------------------------------
+    def setting(self, key: str, default=None):
+        try:
+            value = self.ctx.settings.get(key, DEFAULTS.get(key, default))
+        except Exception:  # noqa: BLE001 — backend not up yet
+            value = DEFAULTS.get(key, default)
+        return value
+
+    def set_setting(self, key: str, value) -> None:
+        try:
+            self.ctx.settings.set(key, value)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"Einstellung {key} nicht gespeichert: {exc!r}")
+
+    def set_own_passwords(self, enabled: bool) -> None:
+        """Own sudo passwords: lookup changes at once; the right-click entry
+        appears at once, but only disappears after a restart."""
+        self.set_setting("own_passwords", bool(enabled))
+        if enabled:
+            self._add_set_action()
+
+    def _add_set_action(self) -> None:
+        if self._set_action_added:
+            return
+        try:
+            self.ctx.ui.register_connection_action(
+                "sudo-set", t("sudo-Passwort festlegen…"), ICON_KEY, self._edit_password)
+            self._set_action_added = True
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"Menüeintrag nicht angelegt: {exc!r}")
+
+    def set_sudo_all_tabs(self, enabled: bool) -> None:
+        self.set_setting("sudo_all_tabs", bool(enabled))
+        self.tabs.set_enabled(bool(enabled))
 
     # --- app wiring ---------------------------------------------------------
     def _on_app_started(self, _payload=None) -> None:
+        self._add_icon_path()
+        threading.Thread(target=self._take_over_passwords, daemon=True).start()
+        self.tabs.set_enabled(bool(self.setting("sudo_all_tabs")))
+        if self.setting("own_passwords"):
+            self._add_set_action()
+        if not self.setting("snippets"):
+            self.log("Snippets ausgeschaltet")
+            return
+        self.ctx.ui.register_page("snippets", "Snippets", ICON_SNIPPETS,
+                                  self._make_panel)
         window = getattr(getattr(self.ctx, "_host", None), "_window", None)
         if window is None:
             self.log("Hauptfenster nicht gefunden – Snippets nur unter Tools")
@@ -73,9 +145,31 @@ class Plugin(SshPilotPlugin):
         except Exception as exc:  # noqa: BLE001 — never break the app
             self.log(f"Linke Leiste: {exc!r}")
 
+    def _take_over_passwords(self) -> None:
+        try:
+            nicknames = [c.nickname for c in self.ctx.list_connections()]
+            migrate.move_passwords(self.ctx, nicknames, secret_key, DEFAULT_KEY, self.log)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"Passwort-Übernahme: {exc!r}")
+
+    def _make_settings(self):
+        from .ui import SettingsPage
+        return SettingsPage(self)
+
+    def _add_icon_path(self) -> None:
+        """Make plugin/icons/*.svg findable by icon name (recoloured as symbolic)."""
+        try:
+            from gi.repository import Gdk, Gtk
+            display = Gdk.Display.get_default()
+            if display is not None:
+                Gtk.IconTheme.get_for_display(display).add_search_path(
+                    os.path.join(os.path.dirname(__file__), "icons"))
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"Symbol nicht geladen: {exc!r}")
+
     def _on_connection_deleted(self, info) -> None:
         nickname = getattr(info, "nickname", "")
-        if nickname:
+        if nickname and self.store is not None:
             self.store.forget_host(nickname)
 
     def _make_panel(self):
@@ -113,28 +207,31 @@ class Plugin(SshPilotPlugin):
         run = SnippetRun(
             self.ctx, snippet, lookup=self._lookup_with_source, ask=self.ask_sudo,
             log=self.log, gap=TAB_GAP_SECONDS, on_change=self._runs_changed,
-            on_status=self._run_status)
+            on_status=self._run_status,
+            # The all-tabs helper already watches every tab.
+            watch_sudo=not (self.tabs and self.tabs.enabled))
         self.runs[snippet.id] = run
         run.start()
         self._runs_changed()
-        self.ctx.ui.notify(f"„{snippet.name}“ läuft auf {len(snippet.hosts)} Host(s)")
+        self.ctx.ui.notify(t("„{name}“ läuft auf {count} Host(s)",
+                             name=snippet.name, count=len(snippet.hosts)))
 
     def stop_snippet(self, snippet) -> None:
         run = self.runs.get(snippet.id)
         if run is not None:
             run.stop()
-            self.ctx.ui.notify(f"„{snippet.name}“ gestoppt – offene Tabs bleiben")
+            self.ctx.ui.notify(t("„{name}“ gestoppt – offene Tabs bleiben", name=snippet.name))
 
     def _run_status(self, host: str, message: str) -> None:
         # Only what needs attention; "eingegeben" is visible in the tab itself.
         quiet = ("sudo-Passwort eingegeben", "geöffnet (kein sudo-Passwort hinterlegt)")
         if message in quiet:
             return
-        self.ctx.ui.notify(f"{host}: {message}")
+        self.ctx.ui.notify(f"{host}: {t(message)}")
 
     # --- logging ----------------------------------------------------------
     def log(self, message: str) -> None:
-        logger.info("snippet-terminals: %s", message)
+        logger.info("terminal-helper: %s", message)
         try:
             path = os.path.join(self.ctx.data_dir, "debug.log")
             with self._log_lock, open(path, "a", encoding="utf-8") as fh:
@@ -148,8 +245,10 @@ class Plugin(SshPilotPlugin):
 
     def _lookup_with_source(self, nickname: str):
         """(password, where it came from): the host's own sudo password, else
-        the SSH password SSH Pilot stores for the host, else the default."""
-        pw = self.ctx.secrets.get(secret_key(nickname))
+        the SSH password SSH Pilot stores for the host, else the default.
+        Own and default passwords only count with the "own_passwords" setting."""
+        own = bool(self.setting("own_passwords"))
+        pw = self.ctx.secrets.get(secret_key(nickname)) if own else None
         if pw:
             return pw, "eigenes sudo-Passwort"
         try:
@@ -159,6 +258,8 @@ class Plugin(SshPilotPlugin):
             pw = None
         if pw:
             return pw, "SSH-Passwort aus SSH Pilot"
+        if not own:
+            return None, None
         pw = self.ctx.secrets.get(DEFAULT_KEY)
         if pw:
             return pw, "Standard-Passwort"
@@ -201,16 +302,16 @@ class Plugin(SshPilotPlugin):
     def _copy_password(self, nickname: str) -> None:
         def done(found, error):
             if error is not None:
-                self.ctx.ui.notify(f"Schlüsselbund nicht erreichbar: {error}")
+                self.ctx.ui.notify(t("Schlüsselbund nicht erreichbar: {error}", error=error))
                 return
             if not found or not found[0]:
                 self._edit_password(nickname)
                 return
             pw, source = found
             self._set_clipboard(pw)
-            self.ctx.ui.notify(
-                f"{nickname}: {source} kopiert "
-                f"(wird nach {CLIPBOARD_CLEAR_SECONDS} s gelöscht)")
+            self.ctx.ui.notify(t("{host}: {source} kopiert (wird nach {seconds} s gelöscht)",
+                                 host=nickname, source=t(source),
+                                 seconds=CLIPBOARD_CLEAR_SECONDS))
         self._in_background(lambda: self._lookup_with_source(nickname), done)
 
     def _set_clipboard(self, text: str) -> None:
@@ -238,7 +339,7 @@ class Plugin(SshPilotPlugin):
     def _edit_password(self, nickname: str) -> None:
         def done(state, error):
             if error is not None:
-                self.ctx.ui.notify(f"Schlüsselbund nicht erreichbar: {error}")
+                self.ctx.ui.notify(t("Schlüsselbund nicht erreichbar: {error}", error=error))
                 return
             own, default = state
             self._show_password_dialog(nickname, has_own=bool(own),
@@ -256,29 +357,29 @@ class Plugin(SshPilotPlugin):
         from gi.repository import Adw, Gtk
 
         if has_own:
-            body = f"Für {nickname} ist ein eigenes Passwort gespeichert."
+            body = t("Für {host} ist ein eigenes Passwort gespeichert.", host=nickname)
         elif has_default:
-            body = f"{nickname} nutzt bisher das Standard-Passwort."
+            body = t("{host} nutzt bisher das Standard-Passwort.", host=nickname)
         else:
-            body = f"Für {nickname} ist noch kein Passwort gespeichert."
-        dialog = Adw.AlertDialog(heading="sudo-Passwort", body=body)
+            body = t("Für {host} ist noch kein Passwort gespeichert.", host=nickname)
+        dialog = Adw.AlertDialog(heading=t("sudo-Passwort"), body=body)
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         rows.add_css_class("boxed-list")
-        entry = Adw.PasswordEntryRow(title="Neues Passwort")
+        entry = Adw.PasswordEntryRow(title=t("Neues Passwort"))
         rows.append(entry)
         box.append(rows)
         as_default = Gtk.CheckButton(
-            label="Als Standard für alle Hosts ohne eigenes Passwort")
+            label=t("Als Standard für alle Hosts ohne eigenes Passwort"))
         box.append(as_default)
         dialog.set_extra_child(box)
 
-        dialog.add_response("cancel", "Abbrechen")
+        dialog.add_response("cancel", t("Abbrechen"))
         if has_own:
-            dialog.add_response("delete", "Löschen")
+            dialog.add_response("delete", t("Löschen"))
             dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
-        dialog.add_response("save", "Speichern")
+        dialog.add_response("save", t("Speichern"))
         dialog.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
         dialog.set_default_response("save")
         dialog.set_close_response("cancel")
@@ -291,19 +392,20 @@ class Plugin(SshPilotPlugin):
             if response == "save":
                 pw = entry.get_text()
                 key = DEFAULT_KEY if as_default.get_active() else secret_key(nickname)
-                label = "Standard-Passwort" if as_default.get_active() \
-                    else f"sudo-Passwort für {nickname}"
+                saved = t("Standard-Passwort gespeichert") if as_default.get_active() \
+                    else t("sudo-Passwort für {host} gespeichert", host=nickname)
                 self._in_background(
                     lambda: self.ctx.secrets.set(key, pw),
                     lambda _v, err: self.ctx.ui.notify(
-                        f"{label} gespeichert" if err is None
-                        else f"Speichern fehlgeschlagen: {err}"))
+                        saved if err is None
+                        else t("Speichern fehlgeschlagen: {error}", error=err)))
             elif response == "delete":
                 self._in_background(
                     lambda: self.ctx.secrets.delete(secret_key(nickname)),
                     lambda _v, err: self.ctx.ui.notify(
-                        f"sudo-Passwort für {nickname} gelöscht" if err is None
-                        else f"Löschen fehlgeschlagen: {err}"))
+                        t("sudo-Passwort für {host} gelöscht", host=nickname)
+                        if err is None
+                        else t("Löschen fehlgeschlagen: {error}", error=err)))
 
         dialog.connect("response", on_response)
         from gi.repository import Gio
@@ -312,15 +414,17 @@ class Plugin(SshPilotPlugin):
         dialog.present(parent)
 
     # --- confirmation before typing ------------------------------------------
-    def ask_sudo(self, label: str, on_decision):
+    def ask_sudo(self, label: str, on_decision, session_id: Optional[str] = None):
         """Called from a worker thread: show the confirmation on the UI thread
-        and return a function that closes it (see ``runner.SudoWatch``)."""
+        (inside the tab if possible, else as a dialog) and return a function
+        that closes it (see ``runner.SudoWatch``)."""
         ready = threading.Event()
         holder = {}
 
         def show():
             try:
-                holder["close"] = self._show_sudo_confirm(label, on_decision)
+                holder["close"] = (self._show_in_tab(session_id, label, on_decision)
+                                   or self._show_sudo_confirm(label, on_decision))
             except Exception as exc:  # noqa: BLE001
                 self.log(f"Nachfrage nicht anzeigbar: {exc!r}")
                 on_decision("cancel")
@@ -332,17 +436,30 @@ class Plugin(SshPilotPlugin):
         close = holder.get("close") or (lambda: None)
         return lambda: self.ctx.run_on_ui_thread(close)
 
+    def _show_in_tab(self, session_id, label: str, on_decision):
+        if not session_id:
+            return None
+        try:
+            ref = getattr(self.ctx._host, "_terminal_widgets", {}).get(session_id)
+            widget = ref() if ref is not None else None
+            if widget is None:
+                return None
+            return tabprompt.show(widget, label, on_decision)
+        except Exception as exc:  # noqa: BLE001 — fall back to the dialog
+            self.log(f"[{label}] Nachfrage im Tab nicht möglich: {exc!r}")
+            return None
+
     def _show_sudo_confirm(self, label: str, on_decision):
         import gi
         gi.require_version("Adw", "1")
         from gi.repository import Adw, Gio
 
         dialog = Adw.AlertDialog(
-            heading="sudo-Passwort eingeben?",
-            body=f"Der Tab „{label}“ fragt nach dem sudo-Passwort.")
-        dialog.add_response("cancel", "Abbrechen")
-        dialog.add_response("type", "Nur eintippen")
-        dialog.add_response("enter", "Eingeben")
+            heading=t("sudo-Passwort eingeben?"),
+            body=t("Der Tab „{label}“ fragt nach dem sudo-Passwort.", label=label))
+        dialog.add_response("cancel", t("Abbrechen"))
+        dialog.add_response("type", t("Nur eintippen"))
+        dialog.add_response("enter", t("Eingeben"))
         dialog.set_response_appearance("enter", Adw.ResponseAppearance.SUGGESTED)
         dialog.set_default_response("enter")
         dialog.set_close_response("cancel")
